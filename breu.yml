@@ -1,0 +1,276 @@
+name: Criar APK do Breu
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Gerar arquivos do app
+        run: |
+          mkdir -p .
+          cat > settings.gradle << 'FIM'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          FIM
+          mkdir -p app
+          cat > app/build.gradle << 'FIM'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.breu.pet'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.breu.pet'
+                  minSdk 26
+                  targetSdk 28
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          FIM
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml << 'FIM'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <application android:label="Breu" android:theme="@android:style/Theme.Material">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".PetService" android:exported="false"/>
+              </application>
+          </manifest>
+          FIM
+          mkdir -p app/src/main/java/com/breu/pet
+          cat > app/src/main/java/com/breu/pet/MainActivity.java << 'FIM'
+          package com.breu.pet;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout tela = new LinearLayout(this);
+                  tela.setOrientation(LinearLayout.VERTICAL);
+                  tela.setPadding(60, 120, 60, 60);
+
+                  Button chamar = new Button(this);
+                  chamar.setText("Chamar o Breu");
+                  chamar.setOnClickListener(v -> {
+                      if (Settings.canDrawOverlays(this)) {
+                          startForegroundService(new Intent(this, PetService.class));
+                      } else {
+                          startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                  Uri.parse("package:" + getPackageName())));
+                      }
+                  });
+
+                  Button sumir = new Button(this);
+                  sumir.setText("Mandar o Breu embora");
+                  sumir.setOnClickListener(v -> stopService(new Intent(this, PetService.class)));
+
+                  tela.addView(chamar);
+                  tela.addView(sumir);
+                  setContentView(tela);
+              }
+          }
+          FIM
+          mkdir -p app/src/main/java/com/breu/pet
+          cat > app/src/main/java/com/breu/pet/PetService.java << 'FIM'
+          package com.breu.pet;
+
+          import android.app.*;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.graphics.*;
+          import android.os.*;
+          import android.util.DisplayMetrics;
+          import android.view.*;
+
+          public class PetService extends Service {
+              private WindowManager wm;
+              private WindowManager.LayoutParams lp;
+              private Monstro pet;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private float x = 100, y = 300, alvoX = 100, alvoY = 300;
+              private int tamanho;
+              private boolean segurando;
+              private long ultimoToque, felizAte;
+
+              @Override
+              public IBinder onBind(Intent i) { return null; }
+
+              @Override
+              public int onStartCommand(Intent i, int flags, int id) {
+                  if (i != null && "PARAR".equals(i.getAction())) {
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel("breu", "Breu", NotificationManager.IMPORTANCE_LOW));
+                  PendingIntent parar = PendingIntent.getService(this, 0,
+                          new Intent(this, PetService.class).setAction("PARAR"), PendingIntent.FLAG_IMMUTABLE);
+                  startForeground(1, new Notification.Builder(this, "breu")
+                          .setContentTitle("O Breu está solto")
+                          .setContentText("Toque aqui para ele ir embora")
+                          .setSmallIcon(android.R.drawable.star_on)
+                          .setContentIntent(parar)
+                          .build());
+
+                  if (pet == null) {
+                      wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                      tamanho = (int) (110 * getResources().getDisplayMetrics().density);
+                      lp = new WindowManager.LayoutParams(tamanho, tamanho,
+                              WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                              WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                              PixelFormat.TRANSLUCENT);
+                      lp.gravity = Gravity.TOP | Gravity.LEFT;
+                      lp.x = (int) x;
+                      lp.y = (int) y;
+                      pet = new Monstro(this);
+                      wm.addView(pet, lp);
+                      ultimoToque = SystemClock.uptimeMillis();
+                      handler.post(passo);
+                  }
+                  return START_STICKY;
+              }
+
+              private boolean dormindo() {
+                  long parado = SystemClock.uptimeMillis() - ultimoToque;
+                  return !segurando && parado % 60000 > 40000;
+              }
+
+              private final Runnable passo = new Runnable() {
+                  public void run() {
+                      DisplayMetrics m = getResources().getDisplayMetrics();
+                      if (!segurando && !dormindo()) {
+                          if (Math.hypot(alvoX - x, alvoY - y) < 10) {
+                              alvoX = (float) Math.random() * Math.max(1, m.widthPixels - tamanho);
+                              alvoY = (float) Math.random() * Math.max(1, m.heightPixels - tamanho);
+                          }
+                          x += (alvoX - x) * 0.015f;
+                          y += (alvoY - y) * 0.015f;
+                          lp.x = (int) x;
+                          lp.y = (int) y;
+                          wm.updateViewLayout(pet, lp);
+                      }
+                      pet.invalidate();
+                      handler.postDelayed(this, 33);
+                  }
+              };
+
+              @Override
+              public void onDestroy() {
+                  handler.removeCallbacks(passo);
+                  if (pet != null) wm.removeView(pet);
+                  pet = null;
+                  super.onDestroy();
+              }
+
+              private class Monstro extends View {
+                  private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private float dx, dy, inicioX, inicioY;
+
+                  Monstro(Context c) { super(c); }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent e) {
+                      ultimoToque = SystemClock.uptimeMillis();
+                      switch (e.getAction()) {
+                          case MotionEvent.ACTION_DOWN:
+                              segurando = true;
+                              inicioX = e.getRawX();
+                              inicioY = e.getRawY();
+                              dx = x - inicioX;
+                              dy = y - inicioY;
+                              break;
+                          case MotionEvent.ACTION_MOVE:
+                              x = e.getRawX() + dx;
+                              y = e.getRawY() + dy;
+                              lp.x = (int) x;
+                              lp.y = (int) y;
+                              wm.updateViewLayout(this, lp);
+                              break;
+                          case MotionEvent.ACTION_UP:
+                              if (Math.hypot(e.getRawX() - inicioX, e.getRawY() - inicioY) < 20)
+                                  felizAte = ultimoToque + 1500;
+                          case MotionEvent.ACTION_CANCEL:
+                              segurando = false;
+                              alvoX = x;
+                              alvoY = y;
+                              break;
+                      }
+                      return true;
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      long t = SystemClock.uptimeMillis();
+                      float s = getWidth() / 100f;
+                      c.scale(s, s);
+                      float pulo = (float) Math.sin(t / 250.0) * 3;
+                      c.translate(0, pulo);
+
+                      // fumaça de sombra
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0x553B1E66);
+                      for (int i = 0; i < 9; i++) {
+                          double a = i * Math.PI * 2 / 9 + t / 900.0;
+                          float r = 11 + (float) Math.sin(t / 200.0 + i) * 3;
+                          c.drawCircle(50 + (float) Math.cos(a) * 28, 55 + (float) Math.sin(a) * 25, r, p);
+                      }
+
+                      // chifres e corpo
+                      p.setColor(0xF0140A22);
+                      Path chifres = new Path();
+                      chifres.moveTo(30, 40); chifres.lineTo(20, 10); chifres.lineTo(45, 30);
+                      chifres.moveTo(70, 40); chifres.lineTo(80, 10); chifres.lineTo(55, 30);
+                      c.drawPath(chifres, p);
+                      c.drawOval(20, 25, 80, 85, p);
+
+                      // olhos
+                      p.setColor(0xFFB8F5FF);
+                      p.setStrokeWidth(3);
+                      if (dormindo()) {
+                          c.drawRect(33, 52, 45, 55, p);
+                          c.drawRect(55, 52, 67, 55, p);
+                          p.setTextSize(14);
+                          c.drawText("z", 76, 24, p);
+                      } else if (t < felizAte) {
+                          p.setStyle(Paint.Style.STROKE);
+                          c.drawArc(33, 46, 45, 60, 180, 180, false, p);
+                          c.drawArc(55, 46, 67, 60, 180, 180, false, p);
+                          c.drawArc(40, 58, 60, 72, 0, 180, false, p);
+                          p.setStyle(Paint.Style.FILL);
+                      } else {
+                          float h = (t % 3500 < 150) ? 1 : 7;
+                          c.drawOval(33, 53 - h, 45, 53 + h, p);
+                          c.drawOval(55, 53 - h, 67, 53 + h, p);
+                      }
+                  }
+              }
+          }
+          FIM
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Breu-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
